@@ -14,23 +14,23 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
   const [comprobanteFile, setComprobanteFile] = useState(null);
   const [metodoPago, setMetodoPago] = useState('Transferencia Bancaria');
   const [observaciones, setObservaciones] = useState('');
-  const [cobrarMoraAhora, setCobrarMoraAhora] = useState(true);
+  const [cobrarMoraAhora, setCobrarMoraAhora] = useState(false);
 
-  // Fecha real de la transferencia / comprobante
-  const [fechaPagoReal, setFechaPagoReal] = useState(new Date().toISOString().split('T')[0]);
+  // Fecha local en formato YYYY-MM-DD
+  const [fechaPagoReal, setFechaPagoReal] = useState(() => new Date().toLocaleDateString('en-CA'));
 
   // Liquidación considerando la fecha de acreditación real del comprobante
   const liquidacion = useMemo(() => {
     if (!cuota) return { subtotal: 0, recargoMora: 0, totalExigible: 0, enMora: false, porcentajeMora: 0, montoIpc: 0 };
     
     const ipc = cuota.monto_ipc_vigente || 0;
-
-    // Evaluamos la mora contra la FECHA REAL del comprobante, no con el 'new Date()' de la computadora
-    const fechaAcreditacion = new Date(fechaPagoReal + 'T00:00:00');
+    const fechaAcreditacion = new Date(`${fechaPagoReal}T00:00:00`);
     const res = liquidarCuota(cuota, fechaAcreditacion, ipc);
 
-    // Si el contrato tiene desactivada la mora
-    if (cuota.contratos?.aplica_mora === false) {
+    const fechaVencStr = String(cuota.fecha_vencimiento || '').slice(0, 10);
+    const pagadoEnTermino = Boolean(fechaPagoReal && fechaVencStr && fechaPagoReal <= fechaVencStr);
+
+    if (pagadoEnTermino || cuota.contratos?.aplica_mora === false || cuota.mora_saldada) {
       return {
         ...res,
         recargoMora: 0,
@@ -40,14 +40,6 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
       };
     }
 
-    if (cuota.mora_saldada) {
-      return {
-        ...res,
-        recargoMora: 0,
-        totalExigible: res.subtotal,
-        enMora: false
-      };
-    }
     return res;
   }, [cuota, fechaPagoReal]);
 
@@ -57,10 +49,8 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
     ? liquidacion.subtotal
     : liquidacion.totalExigible;
 
-  // Verificamos si la fecha del comprobante condonó la mora
-  const fechaVencimientoObj = new Date(cuota.fecha_vencimiento + 'T23:59:59');
-  const fechaPagoObj = new Date(fechaPagoReal + 'T00:00:00');
-  const pagadoEnTerminoSegunComprobante = fechaPagoObj <= fechaVencimientoObj;
+  const fechaVencStr = String(cuota.fecha_vencimiento || '').slice(0, 10);
+  const pagadoEnTerminoSegunComprobante = Boolean(fechaPagoReal && fechaVencStr && fechaPagoReal <= fechaVencStr);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -74,7 +64,6 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
       let uploadPath = null;
 
       if (comprobanteFile) {
-        // 1. Procesamiento y compresión según tipo de archivo
         let archivoListo = comprobanteFile;
         if (comprobanteFile.type.startsWith('image/')) {
           archivoListo = await comprimirImagen(comprobanteFile);
@@ -82,19 +71,16 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
           archivoListo = await optimizarPdf(comprobanteFile);
         }
 
-        // 2. Nombre saneado sin tildes ni símbolos raros
         const extension = archivoListo.name.split('.').pop() || 'webp';
         const numExp = sanitizarNombreArchivo(cuota.contratos?.numero_expediente || 'exp');
         const nombreFinal = `cuota_${cuota.numero_cuota}_${Date.now()}.${extension}`;
         const path = `comprobantes/${numExp}_${nombreFinal}`;
 
-        // 3. Subida a storage
         const { data: uploadData, error: uploadError } = await supabase.storage
           .from('comprobantes-pagos')
           .upload(path, archivoListo, { upsert: true });
 
         if (uploadError) {
-          // Si el bucket se llama sin la 's' final, hacemos fallback transparente
           const { data: uploadData2, error: uploadError2 } = await supabase.storage
             .from('comprobantes-pago')
             .upload(path, archivoListo, { upsert: true });
@@ -106,12 +92,19 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
         }
       }
 
-      const moraCobradaEfectiva = liquidacion.enMora && cobrarMoraAhora ? liquidacion.recargoMora : 0;
+      const moraYaSaldadaPreviamente = Boolean(cuota.mora_saldada);
+      const moraGenerada = moraYaSaldadaPreviamente
+        ? Number(cuota.monto_recargo_mora || 0)
+        : (liquidacion.enMora ? Number(liquidacion.recargoMora || 0) : 0);
 
-      // 4. Asentar el pago
+      const moraCobradaEfectiva = liquidacion.enMora && cobrarMoraAhora ? moraGenerada : 0;
+      const moraQuedaSaldada = moraYaSaldadaPreviamente || (liquidacion.enMora && cobrarMoraAhora);
+      const totalExigibleFinal = Number((liquidacion.subtotal + moraGenerada).toFixed(2));
+
+      // Asentar el pago
       const { error: pagoError } = await supabase.from('pagos').insert([{
         cuota_id: cuota.id,
-        fecha_pago: fechaPagoReal, // Guarda la fecha real del comprobante
+        fecha_pago: fechaPagoReal,
         monto_abonado: montoFinalCobro,
         pago_fuera_termino: liquidacion.enMora,
         interes_mora_cobrado: moraCobradaEfectiva,
@@ -124,30 +117,38 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
 
       if (pagoError) throw pagoError;
 
-      // 5. Marcar cuota como pagada
+      // Marcar cuota como pagada preservando la mora generada si quedó pendiente de cobro
       const { error: cuotaError } = await supabase
         .from('cuotas')
         .update({
           estado: 'pagada',
           monto_ajuste_ipc: liquidacion.montoIpc,
           valor_indice_aplicado: liquidacion.montoIpc,
-          monto_recargo_mora: moraCobradaEfectiva,
-          monto_total_exigible: montoFinalCobro,
+          monto_recargo_mora: moraGenerada,
+          monto_total_exigible: totalExigibleFinal,
           fecha_fijacion_ipc: cuota.numero_cuota > 12 ? new Date().toISOString() : null,
-          mora_saldada: true
+          mora_saldada: moraQuedaSaldada
         })
         .eq('id', cuota.id);
 
       if (cuotaError) throw cuotaError;
 
-      // 6. Auditoría
+      // Auditoría
       await registrarMovimiento({
         usuario: user,
         modulo: 'TESORERIA',
         accion: 'COBRO_CUOTA',
-        descripcion: `Cobro de Cuota #${cuota.numero_cuota} ($${montoFinalCobro.toLocaleString('es-AR')}) del Exp. ${cuota.contratos?.numero_expediente} con fecha de acreditación ${fechaPagoReal}`,
+        descripcion: `Cobro de Cuota #${cuota.numero_cuota} ($${montoFinalCobro.toLocaleString('es-AR')}) del Exp. ${cuota.contratos?.numero_expediente} con fecha de acreditación ${fechaPagoReal}${!moraQuedaSaldada ? ` (Mora diferida: $${moraGenerada.toLocaleString('es-AR')})` : ''}`,
         expedienteId: cuota.contratos?.id,
-        detalles: { cuota_id: cuota.id, monto: montoFinalCobro, metodo: metodoPago, fecha_pago: fechaPagoReal }
+        detalles: {
+          cuota_id: cuota.id,
+          monto: montoFinalCobro,
+          mora_generada: moraGenerada,
+          mora_cobrada: moraCobradaEfectiva,
+          mora_saldada: moraQuedaSaldada,
+          metodo: metodoPago,
+          fecha_pago: fechaPagoReal
+        }
       });
 
       mostrarToast(`Pago de Cuota #${cuota.numero_cuota} registrado con éxito.`);

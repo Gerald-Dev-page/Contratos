@@ -70,58 +70,73 @@ export default function Tesoreria() {
   // Lista dinámica de sectores disponibles
   const sectores = useMemo(() => {
     const set = new Set();
-    contratos.forEach(c => {
+    contratos.forEach((c) => {
       if (c.sector) set.add(c.sector.trim());
     });
     return Array.from(set).sort();
   }, [contratos]);
 
-  const hoy = new Date();
-  const diaActual = hoy.getDate();
+  // Fecha local en formato YYYY-MM-DD para comparación exacta sin desfase UTC
+  const hoyISO = new Date().toLocaleDateString('en-CA');
+
+  const evaluarEstadoContrato = (c) => {
+    const cuotas = c.cuotas || [];
+    const proximaCuota = cuotas
+      .filter((cu) => cu.estado === 'pendiente')
+      .sort((a, b) => a.numero_cuota - b.numero_cuota)[0];
+
+    // Mora acumulada impaga en cuotas ya cobradas de capital (mora_saldada === false)
+    const moraPendienteAcumulada = cuotas.reduce((acc, cu) => {
+      const tieneMoraImpaga =
+        cu.mora_saldada === false && Number(cu.monto_recargo_mora || 0) > 0;
+      return tieneMoraImpaga ? acc + Number(cu.monto_recargo_mora || 0) : acc;
+    }, 0);
+
+    const tieneCuotaPendienteVencida = Boolean(
+      proximaCuota && proximaCuota.fecha_vencimiento < hoyISO
+    );
+
+    const tieneMora = tieneCuotaPendienteVencida || moraPendienteAcumulada > 0;
+
+    const estaCompletado =
+      cuotas.length > 0 &&
+      cuotas.every((cu) => cu.estado === 'pagada') &&
+      moraPendienteAcumulada === 0;
+
+    return {
+      proximaCuota,
+      moraPendienteAcumulada,
+      tieneCuotaPendienteVencida,
+      tieneMora,
+      estaCompletado,
+    };
+  };
 
   const contratosFiltrados = useMemo(() => {
     const q = busqueda.toLowerCase().trim();
 
     return contratos.filter((c) => {
-      // 1. Filtro de búsqueda textual
-      const coincideTexto = 
+      const coincideTexto =
         c.numero_expediente?.toLowerCase().includes(q) ||
         c.titular_nombre?.toLowerCase().includes(q) ||
         c.titular_dni?.includes(q) ||
         c.padron?.toLowerCase().includes(q) ||
         c.sector?.toLowerCase().includes(q);
 
-      // 2. Filtro de Sector
-      const coincideSector = 
-        filtroSector === 'todos' || 
+      const coincideSector =
+        filtroSector === 'todos' ||
         (c.sector && c.sector.trim().toLowerCase() === filtroSector.toLowerCase());
 
-      // 3. Filtro de Estado de cuotas
-      const cuotas = c.cuotas || [];
-      const proximaCuota = cuotas
-        .filter((cu) => cu.estado === 'pendiente')
-        .sort((a, b) => a.numero_cuota - b.numero_cuota)[0];
-
-      const estaCompletado = cuotas.length > 0 && cuotas.every(cu => cu.estado === 'pagada');
-      
-      let estaEnMora = false;
-      if (proximaCuota) {
-        const fVenc = new Date(proximaCuota.fecha_vencimiento);
-        estaEnMora = hoy > fVenc || (
-          hoy.getMonth() === fVenc.getMonth() &&
-          hoy.getFullYear() === fVenc.getFullYear() &&
-          diaActual > 10
-        );
-      }
+      const { tieneMora, estaCompletado } = evaluarEstadoContrato(c);
 
       let coincideEstado = true;
-      if (filtroEstado === 'mora') coincideEstado = estaEnMora && !estaCompletado;
-      if (filtroEstado === 'al_dia') coincideEstado = !estaEnMora && !estaCompletado;
+      if (filtroEstado === 'mora') coincideEstado = tieneMora;
+      if (filtroEstado === 'al_dia') coincideEstado = !tieneMora && !estaCompletado;
       if (filtroEstado === 'completado') coincideEstado = estaCompletado;
 
       return coincideTexto && coincideSector && coincideEstado;
     });
-  }, [contratos, busqueda, filtroSector, filtroEstado]);
+  }, [contratos, busqueda, filtroSector, filtroEstado, hoyISO]);
 
   const totalPaginas = Math.ceil(contratosFiltrados.length / elementosPorPagina) || 1;
   const contratosPaginados = useMemo(() => {
@@ -222,21 +237,15 @@ export default function Tesoreria() {
                 {contratosPaginados.map((c) => {
                   const cuotas = c.cuotas || [];
                   const cuotasPagadas = cuotas.filter((q) => q.estado === 'pagada').length;
-                  const proximaCuota = cuotas
-                    .filter((q) => q.estado === 'pendiente')
-                    .sort((a, b) => a.numero_cuota - b.numero_cuota)[0];
-
-                  const fVenc = proximaCuota ? new Date(proximaCuota.fecha_vencimiento) : null;
-                  const proximaEnMora = proximaCuota && (
-                    hoy > fVenc || (
-                      hoy.getMonth() === fVenc.getMonth() &&
-                      hoy.getFullYear() === fVenc.getFullYear() &&
-                      diaActual > 10
-                    )
-                  );
+                  const {
+                    proximaCuota,
+                    moraPendienteAcumulada,
+                    tieneMora,
+                    estaCompletado,
+                  } = evaluarEstadoContrato(c);
 
                   const fechaAlta = c.created_at || c.fecha_carga;
-                  const fechaFormateada = fechaAlta 
+                  const fechaFormateada = fechaAlta
                     ? new Date(fechaAlta).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' })
                     : '-';
 
@@ -284,8 +293,10 @@ export default function Tesoreria() {
                               Vence: {proximaCuota.fecha_vencimiento}
                             </span>
                           </div>
-                        ) : (
+                        ) : estaCompletado ? (
                           <span className="text-emerald-700 font-semibold text-xs">Plan completado</span>
+                        ) : (
+                          <span className="text-rose-700 font-semibold text-xs">Solo mora pendiente</span>
                         )}
                       </td>
 
@@ -301,6 +312,11 @@ export default function Tesoreria() {
                         <span className="text-[11px] text-slate-500 block mt-0.5">
                           Total Contrato: ${Number(c.monto_total || 0).toLocaleString('es-AR')}
                         </span>
+                        {moraPendienteAcumulada > 0 && (
+                          <span className="text-[11px] font-bold text-rose-700 block mt-0.5">
+                            Mora adeudada: +${moraPendienteAcumulada.toLocaleString('es-AR', { minimumFractionDigits: 2 })}
+                          </span>
+                        )}
                       </td>
 
                       {/* Progreso */}
@@ -309,8 +325,15 @@ export default function Tesoreria() {
                           <span className="text-xs font-semibold text-slate-700">
                             {cuotasPagadas} / {cuotas.length}
                           </span>
-                          {proximaEnMora && (
-                            <span className="p-1 rounded-full bg-rose-100 text-rose-600" title="Cuota Vencida">
+                          {tieneMora && (
+                            <span
+                              className="p-1 rounded-full bg-rose-100 text-rose-600"
+                              title={
+                                moraPendienteAcumulada > 0
+                                  ? `Mora impaga acumulada: $${moraPendienteAcumulada.toLocaleString('es-AR')}`
+                                  : 'Cuota Vencida'
+                              }
+                            >
                               <AlertTriangle size={14} />
                             </span>
                           )}

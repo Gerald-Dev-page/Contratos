@@ -1,7 +1,7 @@
 /**
  * Genera el plan proyectado de cuotas para un contrato.
- * Cuotas 1 a 12: fijas (sin IPC).
- * Cuota 13 en adelante: aplican porcentajeIpc sobre monto base.
+ * - Cuotas 1 a 12: fijas (sin IPC).
+ * - Cuota 13 en adelante: aplican porcentajeIpc sobre monto base.
  */
 export function generarPlanCuotas(
   montoTotal, 
@@ -22,7 +22,10 @@ export function generarPlanCuotas(
 
   for (let i = 1; i <= cantidadCuotas; i++) {
     const fechaVenc = new Date(anioBase, mesBase + i, 10);
-    const periodo = `${fechaVenc.getFullYear()}-${String(fechaVenc.getMonth() + 1).padStart(2, '0')}`;
+    const anio = fechaVenc.getFullYear();
+    const mes = String(fechaVenc.getMonth() + 1).padStart(2, '0');
+    const dia = String(fechaVenc.getDate()).padStart(2, '0');
+    const periodo = `${anio}-${mes}`;
     
     // Regla estricta: sólo a partir de la 13 aplica IPC
     const aplicaIpc = i > 12;
@@ -33,7 +36,7 @@ export function generarPlanCuotas(
     cuotas.push({
       numero_cuota: i,
       periodo,
-      fecha_vencimiento: fechaVenc.toISOString().split('T')[0],
+      fecha_vencimiento: `${anio}-${mes}-${dia}`,
       monto_base: montoPorCuota,
       aplica_ipc: aplicaIpc,
       ajuste_ipc_porcentaje: ajustePorc,
@@ -75,15 +78,13 @@ export function liquidarCuota(cuota, fechaComparacion = new Date(), ipcPeriodo =
     ? fechaComparacion 
     : new Date();
 
-  const diaActual = fechaCalc.getDate();
-  const fechaVenc = new Date(cuota.fecha_vencimiento);
+  // Parseamos la fecha de vencimiento al final del día local (23:59:59) para evitar desfases UTC
+  const fechaVencStr = String(cuota.fecha_vencimiento || '').slice(0, 10);
+  const fechaVenc = fechaVencStr
+    ? new Date(`${fechaVencStr}T23:59:59`)
+    : new Date(cuota.fecha_vencimiento);
 
-  // Fuera de término si ya pasó la fecha de vencimiento o si es el mismo mes pasadas las 23:59 del día 10
-  const enMora = fechaCalc > fechaVenc || (
-    fechaCalc.getMonth() === fechaVenc.getMonth() &&
-    fechaCalc.getFullYear() === fechaVenc.getFullYear() &&
-    diaActual > 10
-  );
+  const enMora = fechaCalc > fechaVenc;
 
   const porcentajeMora = Number(cuota.recargo_mora_porcentaje || 5.0);
   const recargoMora = enMora ? Number(((subtotal * porcentajeMora) / 100).toFixed(2)) : 0;

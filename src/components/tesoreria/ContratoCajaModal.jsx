@@ -20,9 +20,7 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
   const [modalMoraAbierto, setModalMoraAbierto] = useState(false);
   const [mapaIndicesIpc, setMapaIndicesIpc] = useState({});
 
-  if (!contrato) return null;
-
-  const hoy = new Date();
+  const hoy = useMemo(() => new Date(), []);
 
   useEffect(() => {
     async function cargarIndices() {
@@ -38,7 +36,10 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
     cargarIndices();
   }, []);
 
-  const cuotasOrdenadas = [...(contrato.cuotas || [])].sort((a, b) => a.numero_cuota - b.numero_cuota);
+  const cuotasOrdenadas = useMemo(() => {
+    return [...(contrato?.cuotas || [])].sort((a, b) => a.numero_cuota - b.numero_cuota);
+  }, [contrato?.cuotas]);
+
   const proximaCuota = cuotasOrdenadas.find((c) => c.estado === 'pendiente');
 
   const { moraCobradaHistorica, moraPendienteAcumulada, totalPercibido, cuotasEnMora } = useMemo(() => {
@@ -55,14 +56,29 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
         });
       }
 
-      if (c.estado === 'pendiente') {
-        const ipcValor = mapaIndicesIpc[c.periodo] || 0;
-        const liq = liquidarCuota(c, hoy, ipcValor);
+      const ipcValor = mapaIndicesIpc[c.periodo] || 0;
+      const liq = liquidarCuota(c, hoy, ipcValor);
+      const moraGuardada = Number(c.monto_recargo_mora || 0);
 
-        if (liq.enMora && !c.mora_saldada) {
-          moraPendiente += liq.recargoMora;
-          listaEnMora.push({ ...c, recargoCalculado: liq.recargoMora, subtotalIndexado: liq.subtotal });
-        }
+      // Caso 1: Cuota pendiente vencida con mora sin saldar
+      if (c.estado === 'pendiente' && !c.mora_saldada && (liq.enMora || moraGuardada > 0)) {
+        const recargo = moraGuardada > 0 ? moraGuardada : liq.recargoMora;
+        moraPendiente += recargo;
+        listaEnMora.push({
+          ...c,
+          recargoCalculado: recargo,
+          subtotalIndexado: liq.subtotal
+        });
+      }
+
+      // Caso 2: Cuota ya pagada de capital pero con mora pendiente de cobro
+      if (c.estado === 'pagada' && !c.mora_saldada && moraGuardada > 0) {
+        moraPendiente += moraGuardada;
+        listaEnMora.push({
+          ...c,
+          recargoCalculado: moraGuardada,
+          subtotalIndexado: Number(c.monto_base || 0) + Number(c.monto_ajuste_ipc || 0)
+        });
       }
     });
 
@@ -73,6 +89,8 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
       cuotasEnMora: listaEnMora
     };
   }, [cuotasOrdenadas, mapaIndicesIpc, hoy]);
+
+  if (!contrato) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-6 print:p-0">
@@ -137,7 +155,7 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                   Mora Pendiente Acumulada
                 </span>
                 <p className="text-xl font-bold text-amber-950 mt-0.5">
-                  ${moraPendienteAcumulada.toLocaleString('es-AR')}
+                  ${moraPendienteAcumulada.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </p>
                 <span className="text-[11px] text-amber-800 block">
                   {moraPendienteAcumulada === 0 ? 'Sin mora adeudada' : 'Vencimientos fuera de término'}
@@ -159,10 +177,10 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                 Total Percibido a la Fecha
               </span>
               <p className="text-xl font-bold text-emerald-950">
-                ${totalPercibido.toLocaleString('es-AR')}
+                ${totalPercibido.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </p>
               <span className="text-[11px] text-emerald-800 font-semibold block">
-                Mora histórica cobrada: ${moraCobradaHistorica.toLocaleString('es-AR')}
+                Mora histórica cobrada: ${moraCobradaHistorica.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
           </div>
@@ -232,7 +250,11 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                     const liq = liquidarCuota(c, hoy, ipcVal);
                     const pagosAsociados = c.pagos || [];
                     const totalMoraCobrada = pagosAsociados.reduce((acc, p) => acc + Number(p.interes_mora_cobrado || 0), 0);
-                    const enMoraActiva = c.estado === 'pendiente' && liq.enMora && !c.mora_saldada;
+                    const moraGuardada = Number(c.monto_recargo_mora || 0);
+
+                    const enMoraActiva = c.estado === 'pendiente' && !c.mora_saldada && (liq.enMora || moraGuardada > 0);
+                    const moraPendienteEnPagada = c.estado === 'pagada' && !c.mora_saldada && moraGuardada > 0;
+                    const montoMoraMostrar = moraGuardada > 0 ? moraGuardada : liq.recargoMora;
 
                     return (
                       <tr key={c.id} className="hover:bg-slate-50 transition-colors">
@@ -265,9 +287,9 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                             <span className="text-emerald-700 font-bold">
                               +${totalMoraCobrada.toLocaleString('es-AR')}
                             </span>
-                          ) : enMoraActiva ? (
-                            <span className="text-rose-600 font-bold">
-                              +${liq.recargoMora.toLocaleString('es-AR')}
+                          ) : (enMoraActiva || moraPendienteEnPagada) ? (
+                            <span className="text-rose-600 font-bold" title="Mora pendiente de cobro">
+                              +${montoMoraMostrar.toLocaleString('es-AR')}
                             </span>
                           ) : c.mora_saldada ? (
                             <span className="text-emerald-700 font-bold text-[11px] bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
