@@ -36,7 +36,10 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
         recargoMora: 0,
         totalExigible: res.subtotal,
         enMora: false,
-        porcentajeMora: 0
+        diasAtraso: 0,
+        diasComputables: 0,
+        topeAlcanzado: false,
+        porcentajeMoraEfectivo: 0
       };
     }
 
@@ -143,6 +146,8 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
         detalles: {
           cuota_id: cuota.id,
           monto: montoFinalCobro,
+          dias_atraso: liquidacion.diasAtraso,
+          porcentaje_mora_aplicado: liquidacion.porcentajeMoraEfectivo,
           mora_generada: moraGenerada,
           mora_cobrada: moraCobradaEfectiva,
           mora_saldada: moraQuedaSaldada,
@@ -209,12 +214,15 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
             </div>
           )}
 
-          {/* Alerta de Mora si aplica */}
+        {/* Alerta de Mora si aplica */}
           {liquidacion.enMora && !cuota.mora_saldada && (
             <div className="p-3 rounded-lg bg-[var(--color-status-danger-bg)] border border-rose-200 text-xs text-[var(--color-status-danger)] space-y-2">
               <div className="flex items-center gap-2 font-semibold">
                 <AlertTriangle size={15} />
-                <span>Cuota Vencida (+{liquidacion.porcentajeMora}% de Mora)</span>
+                <span>
+                  Cuota Vencida ({liquidacion.diasAtraso} {liquidacion.diasAtraso === 1 ? 'día' : 'días'} de atraso • +{liquidacion.porcentajeMoraEfectivo}%
+                  {liquidacion.topeAlcanzado ? ' - Tope 5%' : ''})
+                </span>
               </div>
               <div className="flex items-center gap-2 pt-1 border-t border-rose-200/60">
                 <input
@@ -225,7 +233,7 @@ export default function CobroModal({ cuota, onClose, onPagoRegistrado }) {
                   className="rounded text-indigo-600 cursor-pointer"
                 />
                 <label htmlFor="chkMora" className="text-[11px] text-slate-800 cursor-pointer">
-                  Cobrar recargo de mora en este acto (${liquidacion.recargoMora.toLocaleString('es-AR')})
+                  Cobrar recargo de mora en este acto (${liquidacion.recargoMora.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                 </label>
               </div>
             </div>

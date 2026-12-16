@@ -5,7 +5,12 @@ import {
   CheckCircle2, 
   Clock, 
   AlertTriangle, 
-  Printer
+  Printer,
+  Phone,
+  Mail,
+  Copy,
+  Check,
+  MessageCircle
 } from 'lucide-react';
 import { supabase } from '../../services/supabase';
 import { liquidarCuota } from '../../utils/finance';
@@ -18,6 +23,8 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
   const [cuotaParaCobrar, setCuotaParaCobrar] = useState(null);
   const [cuotaParaAviso, setCuotaParaAviso] = useState(null);
   const [modalMoraAbierto, setModalMoraAbierto] = useState(false);
+  const [modalContactoAbierto, setModalContactoAbierto] = useState(false);
+  const [copiadoCampo, setCopiadoCampo] = useState(null);
   const [mapaIndicesIpc, setMapaIndicesIpc] = useState({});
 
   const hoy = useMemo(() => new Date(), []);
@@ -60,9 +67,9 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
       const liq = liquidarCuota(c, hoy, ipcValor);
       const moraGuardada = Number(c.monto_recargo_mora || 0);
 
-      // Caso 1: Cuota pendiente vencida con mora sin saldar
-      if (c.estado === 'pendiente' && !c.mora_saldada && (liq.enMora || moraGuardada > 0)) {
-        const recargo = moraGuardada > 0 ? moraGuardada : liq.recargoMora;
+      // Caso 1: Cuota pendiente vencida (cálculo diario con tope 5%)
+      if (c.estado === 'pendiente' && !c.mora_saldada && liq.enMora && contrato?.aplica_mora !== false) {
+        const recargo = liq.recargoMora;
         moraPendiente += recargo;
         listaEnMora.push({
           ...c,
@@ -71,7 +78,7 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
         });
       }
 
-      // Caso 2: Cuota ya pagada de capital pero con mora pendiente de cobro
+      // Caso 2: Cuota ya pagada de capital pero con mora congelada pendiente de cobro
       if (c.estado === 'pagada' && !c.mora_saldada && moraGuardada > 0) {
         moraPendiente += moraGuardada;
         listaEnMora.push({
@@ -84,13 +91,54 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
 
     return {
       moraCobradaHistorica: moraCobrada,
-      moraPendienteAcumulada: moraPendiente,
+      moraPendienteAcumulada: Number(moraPendiente.toFixed(2)),
       totalPercibido: percibido,
       cuotasEnMora: listaEnMora
     };
-  }, [cuotasOrdenadas, mapaIndicesIpc, hoy]);
+  }, [cuotasOrdenadas, mapaIndicesIpc, hoy, contrato?.aplica_mora]);
 
   if (!contrato) return null;
+
+  // Detección flexible de campos de contacto en el contrato
+  const telefonoTitular = (contrato.titular_telefono || contrato.telefono || '').trim();
+  const correoTitular = (contrato.titular_email || contrato.titular_correo || contrato.email || contrato.correo || '').trim();
+
+  const formatearMoneda = (valor) =>
+    Number(valor || 0).toLocaleString('es-AR', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+
+  // Mensaje prearmado para comunicar el saldo de mora
+  const detalleCuotasMora = cuotasEnMora
+    .map((c) => `Cuota #${c.numero_cuota} (${c.periodo}): $${formatearMoneda(c.recargoCalculado)}`)
+    .join(', ');
+
+  const mensajeAviso = moraPendienteAcumulada > 0
+    ? `Estimado/a ${contrato.titular_nombre}, le informamos que respecto al expediente ${contrato.numero_expediente} registra un saldo pendiente en concepto de recargo por mora de $${formatearMoneda(moraPendienteAcumulada)} (${detalleCuotasMora}). Quedamos a disposición para coordinar su regularización.`
+    : `Estimado/a ${contrato.titular_nombre}, nos comunicamos en relación al expediente ${contrato.numero_expediente}.`;
+
+  // Normalización de número para enlace de WhatsApp (Argentina)
+  const construirUrlWhatsApp = (tel) => {
+    const digitos = tel.replace(/\D/g, '');
+    if (!digitos) return null;
+    const numeroIntl = digitos.startsWith('54') ? digitos : `549${digitos.replace(/^0/, '')}`;
+    return `https://wa.me/${numeroIntl}?text=${encodeURIComponent(mensajeAviso)}`;
+  };
+
+  const urlWhatsApp = construirUrlWhatsApp(telefonoTitular);
+
+
+  const copiarTexto = async (texto, campo) => {
+    if (!texto) return;
+    try {
+      await navigator.clipboard.writeText(texto);
+      setCopiadoCampo(campo);
+      setTimeout(() => setCopiadoCampo(null), 1800);
+    } catch (err) {
+      console.error('No se pudo copiar al portapapeles:', err);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-6 print:p-0">
@@ -117,15 +165,23 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
           </div>
 
           <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setModalContactoAbierto(true)}
+              className="btn-icono text-xs py-2 px-3 flex items-center gap-2 border border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-semibold cursor-pointer"
+              title="Ver teléfono, correo y aviso de mora"
+            >
+              <Phone size={15} /> Contacto
+            </button>
             <button 
               onClick={() => window.print()} 
-              className="btn-icono text-xs py-2 px-3 flex items-center gap-2"
+              className="btn-icono text-xs py-2 px-3 flex items-center gap-2 cursor-pointer"
             >
               <Printer size={16} /> Imprimir Estado
             </button>
             <button 
               onClick={onClose} 
-              className="btn-icono text-xs p-2"
+              className="btn-icono text-xs p-2 cursor-pointer"
               title="Cerrar ventana"
             >
               <X size={18} />
@@ -146,7 +202,12 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                 Manzana: <b>{contrato.manzana}</b> | Parcela: <b>{contrato.parcela}</b>
               </p>
               <p className="text-slate-600">Padrón: <b>{contrato.padron}</b></p>
-              <p className="text-slate-600">Tel: <b>{contrato.titular_telefono}</b></p>
+              <p className="text-slate-600">Tel: <b>{telefonoTitular || 'Sin registrar'}</b></p>
+              {correoTitular && (
+                <p className="text-slate-600 truncate" title={correoTitular}>
+                  Email: <b>{correoTitular}</b>
+                </p>
+              )}
             </div>
 
             <div className="p-4 rounded-xl border border-amber-300 bg-amber-50/80 text-xs flex flex-col justify-between">
@@ -155,20 +216,30 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                   Mora Pendiente Acumulada
                 </span>
                 <p className="text-xl font-bold text-amber-950 mt-0.5">
-                  ${moraPendienteAcumulada.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ${formatearMoneda(moraPendienteAcumulada)}
                 </p>
                 <span className="text-[11px] text-amber-800 block">
                   {moraPendienteAcumulada === 0 ? 'Sin mora adeudada' : 'Vencimientos fuera de término'}
                 </span>
               </div>
               {moraPendienteAcumulada > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setModalMoraAbierto(true)}
-                  className="mt-2 py-1.5 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-xs"
-                >
-                  <DollarSign size={14} /> Cobrar Mora Pendiente
-                </button>
+                <div className="mt-2.5 flex items-center gap-2 print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setModalMoraAbierto(true)}
+                    className="flex-1 py-1.5 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                  >
+                    <DollarSign size={14} /> Cobrar Mora
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalContactoAbierto(true)}
+                    className="py-1.5 px-3 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                    title="Ver teléfono y correo del titular para notificar la mora"
+                  >
+                    <Phone size={13} /> Avisar
+                  </button>
+                </div>
               )}
             </div>
 
@@ -177,10 +248,10 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                 Total Percibido a la Fecha
               </span>
               <p className="text-xl font-bold text-emerald-950">
-                ${totalPercibido.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                ${formatearMoneda(totalPercibido)}
               </p>
               <span className="text-[11px] text-emerald-800 font-semibold block">
-                Mora histórica cobrada: ${moraCobradaHistorica.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                Mora histórica cobrada: ${formatearMoneda(moraCobradaHistorica)}
               </span>
             </div>
           </div>
@@ -252,9 +323,9 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                     const totalMoraCobrada = pagosAsociados.reduce((acc, p) => acc + Number(p.interes_mora_cobrado || 0), 0);
                     const moraGuardada = Number(c.monto_recargo_mora || 0);
 
-                    const enMoraActiva = c.estado === 'pendiente' && !c.mora_saldada && (liq.enMora || moraGuardada > 0);
+                    const enMoraActiva = c.estado === 'pendiente' && !c.mora_saldada && liq.enMora && contrato?.aplica_mora !== false;
                     const moraPendienteEnPagada = c.estado === 'pagada' && !c.mora_saldada && moraGuardada > 0;
-                    const montoMoraMostrar = moraGuardada > 0 ? moraGuardada : liq.recargoMora;
+                    const montoMoraMostrar = c.estado === 'pagada' ? moraGuardada : liq.recargoMora;
 
                     return (
                       <tr key={c.id} className="hover:bg-slate-50 transition-colors">
@@ -285,11 +356,11 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                         <td className="py-3 px-3.5">
                           {totalMoraCobrada > 0 ? (
                             <span className="text-emerald-700 font-bold">
-                              +${totalMoraCobrada.toLocaleString('es-AR')}
+                              +${formatearMoneda(totalMoraCobrada)}
                             </span>
                           ) : (enMoraActiva || moraPendienteEnPagada) ? (
                             <span className="text-rose-600 font-bold" title="Mora pendiente de cobro">
-                              +${montoMoraMostrar.toLocaleString('es-AR')}
+                              +${formatearMoneda(montoMoraMostrar)}
                             </span>
                           ) : c.mora_saldada ? (
                             <span className="text-emerald-700 font-bold text-[11px] bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
@@ -308,7 +379,7 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
                             </span>
                           ) : enMoraActiva ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 bg-rose-100 px-2.5 py-0.5 rounded-full">
-                              <AlertTriangle size={12} /> Vencida (+5%)
+                              <AlertTriangle size={12} /> Vencida
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-100 px-2.5 py-0.5 rounded-full">
@@ -372,6 +443,124 @@ export default function ContratoCajaModal({ contrato, onClose, onActualizar }) {
 
         </div>
       </div>
+
+      {/* Modal de Contacto y Aviso de Mora */}
+      {modalContactoAbierto && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 print:hidden">
+          <div className="card-ergonomica w-full max-w-md bg-white overflow-hidden shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border-warm)] bg-[var(--color-bg-surface)]">
+              <div>
+                <h4 className="font-bold text-sm text-[var(--color-text-primary)]">
+                  Contacto del Titular
+                </h4>
+                <p className="text-[11px] text-[var(--color-text-secondary)]">
+                  {contrato.titular_nombre} • Exp. {contrato.numero_expediente}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalContactoAbierto(false)}
+                className="btn-icono text-xs p-1.5 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              {/* Resumen de Mora Pendiente */}
+              <div className={`p-3.5 rounded-xl border ${moraPendienteAcumulada > 0 ? 'bg-amber-50 border-amber-200' : 'bg-slate-50 border-slate-200'}`}>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-600 block">
+                  Mora Pendiente a Informar
+                </span>
+                <p className={`text-lg font-bold mt-0.5 ${moraPendienteAcumulada > 0 ? 'text-amber-950' : 'text-slate-700'}`}>
+                  ${formatearMoneda(moraPendienteAcumulada)}
+                </p>
+                {cuotasEnMora.length > 0 && (
+                  <ul className="mt-2 space-y-1 text-[11px] text-amber-900 border-t border-amber-200/70 pt-2">
+                    {cuotasEnMora.map((c) => (
+                      <li key={c.id} className="flex justify-between">
+                        <span>Cuota #{c.numero_cuota} ({c.periodo})</span>
+                        <span className="font-bold">+${formatearMoneda(c.recargoCalculado)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* Teléfono */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 font-bold text-slate-700">
+                    <Phone size={14} className="text-indigo-600" /> Teléfono
+                  </span>
+                  {telefonoTitular && (
+                    <button
+                      type="button"
+                      onClick={() => copiarTexto(telefonoTitular, 'telefono')}
+                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiadoCampo === 'telefono' ? <><Check size={12} /> Copiado</> : <><Copy size={12} /> Copiar</>}
+                    </button>
+                  )}
+                </div>
+                <p className="text-sm font-semibold text-slate-900">
+                  {telefonoTitular || <span className="text-slate-400 italic font-normal text-xs">No registrado en el contrato</span>}
+                </p>
+                {urlWhatsApp && (
+                  <a
+                    href={urlWhatsApp}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <MessageCircle size={14} /> Enviar aviso por WhatsApp
+                  </a>
+                )}
+              </div>
+
+              {/* Correo Electrónico */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 font-bold text-slate-700">
+                    <Mail size={14} className="text-indigo-600" /> Correo Electrónico
+                  </span>
+                  {correoTitular && (
+                    <button
+                      type="button"
+                      onClick={() => copiarTexto(correoTitular, 'correo')}
+                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiadoCampo === 'correo' ? <><Check size={12} /> Copiado</> : <><Copy size={12} /> Copiar</>}
+                    </button>
+                  )}
+                </div>
+                <p className="text-sm font-semibold text-slate-900 break-all">
+                  {correoTitular || <span className="text-slate-400 italic font-normal text-xs">No registrado en el contrato</span>}
+                </p>
+
+              </div>
+
+              {/* Copiar texto completo */}
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--color-border-warm)]">
+                <button
+                  type="button"
+                  onClick={() => copiarTexto(mensajeAviso, 'mensaje')}
+                  className="btn-icono text-xs py-1.5 px-3 flex items-center gap-1.5 border border-slate-200 cursor-pointer"
+                >
+                  {copiadoCampo === 'mensaje' ? <><Check size={13} className="text-emerald-600" /> Mensaje copiado</> : <><Copy size={13} /> Copiar texto de aviso</>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalContactoAbierto(false)}
+                  className="btn-primario text-xs py-1.5 px-4 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {cuotaParaCobrar && (
         <CobroModal
